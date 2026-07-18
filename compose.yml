@@ -1,0 +1,29 @@
+services:
+  pixal3d:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: pixal3d-demo:latest
+    runtime: nvidia
+    # Gradio launches with share=True; keep stdin/tty for readable logs.
+    stdin_open: true
+    tty: true
+    ports:
+      - "7860:7860"
+    environment:
+      # Expose all GPUs to the container (nvidia-container-runtime).
+      CUDA_VISIBLE_DEVICES: "0"
+      NVIDIA_DRIVER_CAPABILITIES: "compute,utility,graphics"
+      # Bind Gradio to all interfaces so the port is reachable from the host.
+      GRADIO_SERVER_NAME: "0.0.0.0"
+      GRADIO_SERVER_PORT: "7860"
+      # flash_attn_3 = pre-built FlashAttention-3 wheel (flash_attn_interface).
+      # Overrides the Dockerfile ENV; the v2 `flash_attn` package is not installed.
+      ATTN_BACKEND: "flash_attn_3"
+      # Set LOW_VRAM=1 to load models on-demand (lower peak VRAM).
+      # LOW_VRAM: "1"
+      # HF_TOKEN: "${HF_TOKEN:-}"  # uncomment if gated models require auth
+    volumes:
+      # Persist downloaded model weights / HF cache across container restarts.
+      - ./:/app/
+    shm_size: "4gb"

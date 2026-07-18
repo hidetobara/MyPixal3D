@@ -547,6 +547,14 @@ if __name__ == "__main__":
     if args.low_vram:
         LOW_VRAM = True
 
+    # Allow the server to fetch its own file URLs when accessed over localhost.
+    # Gradio's SSRF guard (safehttpx) blocks loopback/private hosts, which breaks
+    # local/Docker runs where the frontend sends back http://localhost URLs.
+    import gradio.processing_utils as _gr_pu
+    for _host in ("localhost", "127.0.0.1", "0.0.0.0"):
+        if _host not in _gr_pu.PUBLIC_HOSTNAME_WHITELIST:
+            _gr_pu.PUBLIC_HOSTNAME_WHITELIST.append(_host)
+
     # Re-install utils3d as in original app.py
     subprocess.run([
         sys.executable, "-m", "pip", "install", "--force-reinstall", "--no-deps",

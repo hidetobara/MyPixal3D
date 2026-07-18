@@ -1,0 +1,25 @@
+.git
+.gitignore
+__pycache__/
+*.py[cod]
+*.so
+*.swp
+*.swo
+
+# Local venvs / caches (rebuilt inside the image)
+venv/
+.venv/
+env/
+cache/
+
+# Outputs / runtime artifacts
+output.glb
+autotune_cache.json
+tmp/
+tmp
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

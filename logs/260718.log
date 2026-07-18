@@ -1,0 +1,75 @@
+# Pixal3D Web Demo Docker 化 変更ログ (2026-07-19)
+
+## 目的
+- Web Demo (app.py / Gradio) を Docker で起動できるようにする。
+- `docker compose build` が通り、実行時エラーを順に解消する。
+
+## 新規追加ファイル
+- **Dockerfile**
+  - ベース: `nvidia/cuda:12.4.1-cudnn-devel-ubuntu22.04` (Python 3.10)。
+  - 依存は `uv` で `/opt/venv` に導入し、venv を PATH 先頭に配置。
+  - `uv venv --seed` で venv に pip を同梱 (app.py が起動時に `python -m pip install` で utils3d を再導入するため)。
+  - システム依存: git, ffmpeg, build-essential, cmake, ninja-build, libGL/EGL/glvnd, libglib2.0 等。
+  - `requirements-hfdemo.txt` (プリビルドホイール群: natten/flash_attn_3/o_voxel/nvdiffrast 等) を使用。
+  - `spaces` / `nest_asyncio` を追加インストール (requirements に無いが app.py が import)。
+  - utils3d ホイールを事前インストール。
+  - `GRADIO_SERVER_NAME=0.0.0.0` 等の環境変数を設定。CMD は `python app.py`。
+- **compose.yml**
+  - service `pixal3d`、`runtime: nvidia` で GPU を渡す。
+  - 7860 ポート公開、`./:/app` をマウント (コード変更を再ビルド無しで反映)。
+  - 環境変数で GRADIO/ATTN_BACKEND 等を指定。
+- **.dockerignore**
+  - .git, __pycache__, venv, cache, tmp, output.glb 等をビルドコンテキストから除外。
+
+## ビルドを通すための修正 (build フェーズ)
+- **uv の依存解決エラー (tqdm)**: pytorch インデックスに別バージョンの tqdm があり解決失敗。
+  → `UV_INDEX_STRATEGY=unsafe-best-match` と `UV_EXTRA_INDEX_URL=.../cu124` を設定して解消。
+- **flash-attn (v2) のソースビルド失敗**: Dockerfile に追加されていた `flash-attn` が sdist からビルドされ、
+  uv のビルド分離環境に torch が無く `No module named 'torch'` で失敗。しかも FA3 が既に入っており不要。
+  → `flash-attn` 行を削除。バックエンドを `flash_attn` → `flash_attn_3` に変更
+     (Dockerfile ENV / compose.yml)。FA3 は import 名 `flash_attn_interface`、
+     `ATTN_BACKEND` は dense(config.py)と sparse(config.py, SPARSE_ATTN_BACKEND未設定時)両方に効く。
+
+## 実行時エラーの解消 (runtime フェーズ)
+- **app.py の localhost SSRF エラー**
+  (`ValueError: Hostname localhost failed validation`):
+  Gradio の safehttpx が localhost/プライベート宛ダウンロードをブロック。
+  → app.py 起動時に `gradio.processing_utils.PUBLIC_HOSTNAME_WHITELIST` へ
+     localhost/127.0.0.1/0.0.0.0 を追加 (案2)。
+
+- **NATTEN: no kernel image available (sm_86)**:
+  requirements-hfdemo の natten は H系 (Hopper sm_90) 向けプリビルドのみ。
+  GPU は RTX A6000/A2000 = Ampere sm_86 のためカーネル画像が無く実行時失敗。
+  → Dockerfile で natten==0.21.0 を `NATTEN_CUDA_ARCH="8.6"` でソースビルドし置き換え
+     (cmake/ninja 追加、`--no-build-isolation`)。ビルド約1時間。
+
+- **torch/torchvision の ABI 不一致**
+  (`operator torchvision::nms does not exist`):
+  natten の `--force-reinstall` が依存 torch を 2.6.0 → 2.13.0 に勝手にアップグレードし、
+  torchvision 0.21.0 (torch2.6 ビルド) と不整合になっていた。
+  → natten インストールに `--no-deps` を追加。既存 torch 2.6.0 に対してビルドし、
+     torch/torchvision を変更しないようにして解消。
+
+- **OpenCV が EXR を読めない**
+  (`(-215:Assertion failed) !_src.empty() in function 'cvtColor'`):
+  非headless の `opencv-python 5.0.0` (OpenEXR 非対応) が依存経由で入り、
+  pin された `opencv-python-headless 4.12.0.88` を上書きして cv2 になっていた。
+  cv2.imread(*.exr) が None を返し HDRI EnvMap 読み込みでクラッシュ。
+  → Dockerfile で非headless の opencv-python を削除し、
+     opencv-python-headless==4.12.0.88 を force-reinstall で復元 (OpenEXR 対応)。
+
+## 検証状況
+- `docker compose build` は exit 0 で成功。
+- コンテナ内検証: torch 2.6.0+cu124 / torchvision 0.21.0+cu124 / triton 3.2.0,
+  natten 0.21.0 (sm_86 ソースビルド版), cv2 4.12.0 (OpenEXR 対応, forest.exr 読み込み OK),
+  flash_attn_interface import OK, ATTN_BACKEND=flash_attn_3 が dense/sparse 両方に反映。
+- GPU 実行 (A6000) では初期化が EnvMap 読み込みまで到達するところまで確認済み。
+
+## 残る注意点 / 潜在リスク
+- requirements-hfdemo.txt は他の依存も H系 (sm_90) プリビルド。
+  特に flash_attn_3(FA3) は本来 Hopper 専用のため、生成処理中に別経路で
+  「no kernel image」等が出る可能性あり。その場合は `ATTN_BACKEND=sdpa` へ切替が第一候補。
+- o_voxel / flex_gemm / nvdiffrast / nvdiffrec_render も同様にアーキ依存。
+  落ちたら natten と同様にソースビルドへ切り替える。
+- windowed / double_windowed attention 経路は flash_attn_3 未対応 (v2/xformers のみ)。
+  該当モデルが呼ぶと失敗する可能性がある。
